@@ -1,0 +1,98 @@
+/*
+ * Test board.dts for quickconfig self-test
+ * Simplified version for testing actuator modules
+ */
+
+/dts-v1/;
+
+/ {
+	model = "Test V861 Board";
+	compatible = "allwinner,v861-test", "allwinner,v861";
+
+	aliases {
+		serial0 = &uart0;
+		serial1 = &uart1;
+		spi0 = &spi0;
+	};
+
+	chosen {
+		bootargs = "console=ttyS0,115200 root=/dev/mtdblock2 rootfstype=squashfs";
+		stdout-path = "serial0:115200n8";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "riscv";
+			reg = <0>;
+			clock-frequency = <1008000000>;
+		};
+	};
+
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x40000000 0x4000000>;
+	};
+
+	test_node: test_node {
+		status = "disabled";
+		compatible = "test,node";
+		test-property = "test-value";
+	};
+
+	soc {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		uart0: uart@05000000 {
+			compatible = "allwinner,sun8i-uart";
+			reg = <0x05000000 0x400>;
+			interrupts = <0 1 0>;
+			clocks = <&ccu CLK_BUS_UART0>;
+			resets = <&ccu RST_BUS_UART0>;
+			status = "okay";
+		};
+
+		uart1: uart@05000400 {
+			compatible = "allwinner,sun8i-uart";
+			reg = <0x05000400 0x400>;
+			interrupts = <0 2 0>;
+			clocks = <&ccu CLK_BUS_UART1>;
+			resets = <&ccu RST_BUS_UART1>;
+			status = "disabled";
+		};
+
+		spi0: spi@05010000 {
+			compatible = "allwinner,sun8i-spi";
+			reg = <0x05010000 0x1000>;
+			interrupts = <0 10 0>;
+			clocks = <&ccu CLK_BUS_SPI0>, <&ccu CLK_SPI0>;
+			clock-names = "ahb", "mod";
+			resets = <&ccu RST_BUS_SPI0>;
+			status = "disabled";
+			#address-cells = <1>;
+			#size-cells = <0>;
+		};
+
+		ccu: clock@03001000 {
+			compatible = "allwinner,sun8i-ccu";
+			reg = <0x03001000 0x1000>;
+			clocks = <&osc24m>;
+			clock-names = "hosc";
+			#clock-cells = <1>;
+			#reset-cells = <1>;
+		};
+	};
+
+	osc24m: osc24m_clk {
+		compatible = "fixed-clock";
+		clock-frequency = <24000000>;
+		clock-output-names = "osc24m";
+		#clock-cells = <0>;
+	};
+};

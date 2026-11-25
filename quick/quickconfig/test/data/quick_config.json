@@ -1,0 +1,108 @@
+{
+	"test_toolchain_musl": {
+		"desc": "Test musl toolchain configuration",
+		"tag": "toolchain",
+		"openwrt": [
+			"musl_defconfig.fragment"
+		]
+	},
+	"test_toolchain_glibc": {
+		"desc": "Test glibc toolchain configuration",
+		"tag": "toolchain",
+		"depends": ["test_toolchain_musl"],
+		"openwrt": [
+			"glibc_defconfig.fragment"
+		]
+	},
+	"test_board_dts": {
+		"desc": "Test board.dts modification",
+		"tag": "device_tree",
+		"board.dts": {
+			"set_property": {
+				"test_node": {
+					"status": "\"okay\""
+				},
+				"uart0": {
+					"status": "\"okay\""
+				}
+			}
+		}
+	},
+	"test_sysconfig_uart": {
+		"desc": "Test sys_config UART modification",
+		"tag": "peripheral",
+		"sysconfig": {
+			"uart1": {
+				"uart_used": "1",
+				"uart_port": "1"
+			}
+		}
+	},
+	"test_env_bootargs": {
+		"desc": "Test env.cfg bootargs modification",
+		"tag": "boot",
+		"env": {
+			"console": "ttyS0,115200",
+			"bootdelay": "3"
+		}
+	},
+	"test_partition_rootfs": {
+		"desc": "Test partition modification",
+		"tag": "storage",
+		"partition": [
+			{
+				"name": "rootfs",
+				"size": "131072"
+			}
+		]
+	},
+	"test_kernel_config": {
+		"desc": "Test kernel defconfig modification",
+		"tag": "kernel",
+		"kernel": [
+			"CONFIG_TEST_OPTION=y",
+			"CONFIG_ANOTHER_OPTION=m"
+		]
+	},
+	"test_uboot_config": {
+		"desc": "Test U-Boot defconfig modification",
+		"tag": "bootloader",
+		"uboot": [
+			"CONFIG_TEST_UBOOT=y"
+		]
+	},
+	"test_board_config": {
+		"desc": "Test BoardConfig.mk modification",
+		"tag": "board",
+		"BoardConfig": {
+			"LICHEE_TEST_VAR": "test_value"
+		}
+	},
+	"test_boot_package": {
+		"desc": "Test boot_package.cfg modification",
+		"tag": "boot",
+		"bootpkg": {
+			"items": [
+				{
+					"path": "items/test_item.bin"
+				}
+			]
+		}
+	},
+	"test_multiple_deps": {
+		"desc": "Test config with multiple dependencies",
+		"tag": "test",
+		"depends": ["test_toolchain_musl", "test_board_dts"],
+		"cmd": [
+			"echo 'test command'"
+		]
+	},
+	"test_internal_config": {
+		"desc": "Internal test config",
+		"tag": "internal",
+		"internal": true,
+		"kernel": [
+			"CONFIG_INTERNAL=y"
+		]
+	}
+}

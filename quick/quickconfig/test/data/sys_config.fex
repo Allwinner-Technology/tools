@@ -1,0 +1,96 @@
+;Test sys_config.fex for quickconfig self-test
+;This is a simplified version for testing actuator modules
+
+[product]
+version = "100"
+machine = "v861"
+
+[target]
+boot_clock = 1008
+storage_type = 1
+burn_key = 1
+
+[dram_param]
+dram_clk = 792
+dram_type = 7
+dram_zq = 0x3bbb
+dram_odt_en = 0x1
+dram_para1 = 0x0
+dram_para2 = 0x0
+
+[nand0_para]
+nand_support_2chip = 0
+nand_p1 = 0
+nand_p2 = 0
+nand_p3 = 0
+
+[mtdparts_para]
+mtdparts = ""
+
+[card0_boot_para]
+card_ctrl = 0
+card_high_speed = 1
+card_line = 4
+
+[card2_boot_para]
+card_ctrl = 2
+card_high_speed = 1
+card_line = 4
+sdc_d1 = port:PC0<2><1><default><default>
+sdc_d0 = port:PC1<2><1><default><default>
+sdc_clk = port:PC2<2><1><default><default>
+sdc_cmd = port:PC3<2><1><default><default>
+sdc_d3 = port:PC4<2><1><default><default>
+sdc_d2 = port:PC5<2><1><default><default>
+
+[uart0]
+uart_used = 1
+uart_port = 0
+uart_type = 2
+uart_tx = port:PA2<2><1><default><default>
+uart_rx = port:PA3<2><1><default><default>
+
+[uart1]
+uart_used = 0
+uart_port = 1
+uart_type = 2
+uart_tx = port:PA4<2><1><default><default>
+uart_rx = port:PA5<2><1><default><default>
+
+[uart2]
+uart_used = 0
+uart_port = 2
+uart_type = 4
+
+[twi0]
+twi_used = 1
+twi_scl = port:PA0<2><1><default><default>
+twi_sda = port:PA1<2><1><default><default>
+
+[twi1]
+twi_used = 0
+twi_scl = port:PA6<2><1><default><default>
+twi_sda = port:PA7<2><1><default><default>
+
+[spi0]
+spi_used = 1
+spi_cs_bitmap = 1
+spi_cs0 = port:PC5<2><1><default><default>
+spi_sclk = port:PC2<2><1><default><default>
+spi_mosi = port:PC3<2><1><default><default>
+spi_miso = port:PC4<2><1><default><default>
+
+[gpio_para]
+gpio_used = 1
+gpio_num = 1
+gpio_pin_1 = port:PB0<1><default><default><1>
+
+[leds_para]
+leds_used = 1
+leds_num = 1
+leds_pin_1 = port:PB4<1><default><default><0>
+leds_active_low = 1
+
+[clock]
+pll_cfg_count = 8
+pll1_cfg = 1200

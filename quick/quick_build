@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+# Copyright (c) 2019-2025 Allwinner Technology Co., Ltd. ALL rights reserved.
+#
+# Allwinner is a trademark of Allwinner Technology Co.,Ltd., registered in
+# the people's Republic of China and other countries.
+# All Allwinner Technology Co.,Ltd. trademarks are used with permission.
+#
+# DISCLAIMER
+# THIRD PARTY LICENCES MAY BE REQUIRED TO IMPLEMENT THE SOLUTION/PRODUCT.
+# IF YOU NEED TO INTEGRATE THIRD PARTY'S TECHNOLOGY (SONY, DTS, DOLBY, AVS OR MPEGLA, ETC.)
+# IN ALLWINNERS'SDK OR PRODUCTS, YOU SHALL BE SOLELY RESPONSIBLE TO OBTAIN
+# ALL APPROPRIATELY REQUIRED THIRD PARTY LICENCES.
+# ALLWINNER SHALL HAVE NO WARRANTY, INDEMNITY OR OTHER OBLIGATIONS WITH RESPECT TO MATTERS
+# COVERED UNDER ANY REQUIRED THIRD PARTY LICENSE.
+# YOU ARE SOLELY RESPONSIBLE FOR YOUR USAGE OF THIRD PARTY'S TECHNOLOGY.
+#
+# THIS SOFTWARE IS PROVIDED BY ALLWINNER"AS IS" AND TO THE MAXIMUM EXTENT
+# PERMITTED BY LAW, ALLWINNER EXPRESSLY DISCLAIMS ALL WARRANTIES OF ANY KIND,
+# WHETHER EXPRESS, IMPLIED OR STATUTORY, INCLUDING WITHOUT LIMITATION REGARDING
+# THE TITLE, NON-INFRINGEMENT, ACCURACY, CONDITION, COMPLETNES, PERFORMANCE
+# OR MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+# IN NO EVENT SHALL ALLWINNER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+# NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+# LOSS OF USE, DATA, OR PROFITS, OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+# STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+# OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# Author: Yuanjing Zhang <zhangyuanjing@allwinnertech.com>
+#
+
+import os
+import sys
+import argparse
+
+VERSION = "1.0.0"
+
+BANNER = """
+  _____     _     _   _____     _ _   _ 
+ |     |_ _|_|___| |_| __  |_ _|_| |_| |
+ |  |  | | | |  _| '_| __ -| | | | | . |
+ |__  _|___|_|___|_,_|_____|___|_|_|___|
+    |__|                                
+ Quick Build Tool - Batch Build Automation
+"""
+
+# Import from quickconfig build module
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + '/quickconfig')
+from build import (
+    detect_ic,
+    has_chip_alter_hook,
+    load_config_file,
+    load_configs_from_board_dirs,
+    generate_task_list,
+    print_config_summary,
+    run_quick_build,
+    run_rebuild,
+    get_available_boards,
+)
+
+
+def print_banner():
+    print(BANNER)
+    print("=" * 60)
+    print(f" Quick Build Tool: Version {VERSION}")
+    print("=" * 60)
+
+
+def args_parser():
+    parser = argparse.ArgumentParser(description='Tina SDK Batch Build Automation Tool')
+    parser.add_argument("-c", "--config", nargs='?', default="",
+                        help="Configuration file path (optional, auto-load from board dirs if not specified)")
+    parser.add_argument("-r", "--resume", action="store_true",
+                        help="Resume from latest build session (find unfinished tasks in .quick_build)")
+    parser.add_argument("-b", "--rebuild", action="store_true",
+                        help="Rebuild failed tasks (autoconfig+distclean+build+pack, only previously failed tasks)")
+    parser.add_argument("--list", dest="list_mode", action="store_true",
+                        help="With --rebuild: list failed tasks without building")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Show tasks to be built without executing")
+    parser.add_argument("--force", action="store_true",
+                        help="Force rebuild even if output exists")
+    parser.add_argument("--boards", nargs='?', default="",
+                        help="Boards to build (comma-separated, auto-discover if not specified)")
+    parser.add_argument("-j", "--jobs", type=int, default=None,
+                        help="Parallel jobs for make (default: from config or 32)")
+    parser.add_argument("--verbose", action="store_true",
+                        help="Show verbose build output")
+    parser.add_argument("--debug", action="store_true",
+                        help="Show commands being executed (debug mode)")
+    parser.add_argument("--skip-reset", action="store_true",
+                        help="Skip code reset after build (for debugging)")
+    parser.add_argument("--skip-distclean", action="store_true",
+                        help="Skip distclean step (for faster incremental builds)")
+    parser.add_argument("--ic", nargs='?', default=None,
+                        help="IC name (default: auto-detect from device/config/chips/)")
+    parser.add_argument("--linux-dev", nargs='?', default=None,
+                        help="Linux device type (default: from config file or openwrt)")
+    parser.add_argument("--default", action="store_true",
+                        help="Only build default config (no quick_config), skip all quick_config variants")
+    parser.add_argument("--ci", action="store_true",
+                        help="CI mode: machine-readable JSON output. Use with subcommand: list, build, status, result")
+    parser.add_argument("ci_action", nargs='?', default=None,
+                        help="CI action (with --ci): list, build, status, result")
+    parser.add_argument("--session", nargs='?', default=None,
+                        help="Session directory for status/result (default: latest)")
+    parser.add_argument("--configs", nargs='?', default=None,
+                        help="Filter by config names (comma-separated, CI mode)")
+    parser.add_argument("--output", default=None,
+                        help="Output directory (relative to SDK root)")
+    return parser.parse_args()
+
+
+def main():
+    args = args_parser()
+
+    # Get top directory
+    top_dir = os.getcwd()
+    if not os.path.exists(os.path.join(top_dir, 'build/.tinatopdir')):
+        print("Error: Please run quick_build in SDK root directory")
+        sys.exit(1)
+
+    # CI mode: route to CI module
+    if args.ci:
+        if not args.ci_action:
+            print("Error: CI action required. Available: list, build, status, result", file=sys.stderr)
+            print("Usage: quick_build --ci <action> [options]", file=sys.stderr)
+            sys.exit(1)
+        from quickconfig.build.ci import ci_main
+        sys.exit(ci_main(args, top_dir))
+
+    print_banner()
+
+    # Load configuration first to get ic and linux_dev
+    if args.config and os.path.exists(args.config):
+        # Use specified config file
+        print(f"\nLoading config: {args.config}")
+        config = load_config_file(args.config)
+    else:
+        # Auto-load from board directories - need default ic first
+        default_ic = args.ic if args.ic else detect_ic(top_dir)
+        if not default_ic:
+            print("Error: Could not detect IC. Please specify with --ic")
+            sys.exit(1)
+        boards = get_available_boards(default_ic)
+        if not boards:
+            print(f"Error: No boards found for IC {default_ic}")
+            sys.exit(1)
+        print(f"\nAuto-loading configs from board directories for IC: {default_ic}")
+        print(f"Boards: {', '.join(boards)}")
+        config = load_configs_from_board_dirs(default_ic, boards)
+
+    # Validate config (apply command line overrides)
+    from quickconfig.build.config_parser import validate_config
+    config = validate_config(config, args)
+
+    # Now get ic from validated config
+    ic = config['sdk_config'].get('ic', detect_ic(top_dir) or 'v861')
+
+    # Warn if chip alter hook exists but no lunch_args are configured
+    if has_chip_alter_hook(ic, top_dir):
+        has_lunch_args = config['sdk_config'].get('lunch_args')
+        if not has_lunch_args:
+            print(f"\n  Warning: Chip alter hook detected for {ic}, "
+                  f"but no lunch_args configured.")
+            print(f"  Please add lunch_args to quick_build.json or "
+                  f"run 'lunch' manually first.")
+
+    # Rebuild mode: rebuild only previously failed tasks with full workflow
+    if args.rebuild:
+        print("\n[Rebuild Mode] Rebuilding previously failed tasks only...")
+        print("(autoconfig + distclean + quick_config + build + pack — only failed boards)")
+        exit_code = run_rebuild(args, top_dir)
+        sys.exit(exit_code)
+
+    # Determine boards (if not already loaded)
+    if args.boards:
+        boards = [b.strip() for b in args.boards.split(',') if b.strip()]
+    elif 'boards' in config:
+        boards = config['boards']
+    else:
+        boards = get_available_boards(ic)
+
+    # Run quick build using the scheduler module
+    exit_code = run_quick_build(config, args, top_dir)
+
+    sys.exit(exit_code)
+
+
+if __name__ == "__main__":
+    main()

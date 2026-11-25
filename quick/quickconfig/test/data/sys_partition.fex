@@ -1,0 +1,38 @@
+; Test sys_partition.fex for quickconfig self-test
+; Partition table for test board
+
+[partition]
+    name         = boot0
+    size         = 256
+    downloadfile = "boot0_nor.fex"
+    user_type    = 0x8000
+
+[partition]
+    name         = uboot
+    size         = 512
+    downloadfile = "uboot.fex"
+    user_type    = 0x8000
+
+[partition]
+    name         = env
+    size         = 256
+    downloadfile = ""
+    user_type    = 0x8000
+
+[partition]
+    name         = kernel
+    size         = 4096
+    downloadfile = "kernel.fex"
+    user_type    = 0x8000
+
+[partition]
+    name         = rootfs
+    size         = 65536
+    downloadfile = "rootfs.fex"
+    user_type    = 0x8000
+
+[partition]
+    name         = UDISK
+    size         = -
+    downloadfile = ""
+    user_type    = 0x8000

@@ -1,0 +1,566 @@
+#!/usr/bin/env python3
+# Copyright (c) 2019-2025 Allwinner Technology Co., Ltd. ALL rights reserved.
+#
+# Allwinner is a trademark of Allwinner Technology Co.,Ltd., registered in
+# the people's Republic of China and other countries.
+# All Allwinner Technology Co.,Ltd. trademarks are used with permission.
+#
+# DISCLAIMER
+# THIRD PARTY LICENCES MAY BE REQUIRED TO IMPLEMENT THE SOLUTION/PRODUCT.
+# IF YOU NEED TO INTEGRATE THIRD PARTY'S TECHNOLOGY (SONY, DTS, DOLBY, AVS OR MPEGLA, ETC.)
+# IN ALLWINNERS' SDK OR PRODUCTS, YOU SHALL BE SOLELY RESPONSIBLE TO OBTAIN
+# ALL APPROPRIATELY REQUIRED THIRD PARTY LICENCES.
+# ALLWINNER SHALL HAVE NO WARRANTY, INDEMNITY OR OTHER OBLIGATIONS WITH RESPECT TO MATTERS
+# COVERED UNDER ANY REQUIRED THIRD PARTY LICENSE.
+# YOU ARE SOLELY RESPONSIBLE FOR YOUR USAGE OF THIRD PARTY'S TECHNOLOGY.
+#
+# THIS SOFTWARE IS PROVIDED BY ALLWINNER"AS IS" AND TO THE MAXIMUM EXTENT
+# PERMITTED BY LAW, ALLWINNER EXPRESSLY DISCLAIMS ALL WARRANTIES OF ANY KIND,
+# WHETHER EXPRESS, IMPLIED OR STATUTORY, INCLUDING WITHOUT LIMITATION REGARDING
+# THE TITLE, NON-INFRINGEMENT, ACCURACY, CONDITION, COMPLETENESS, PERFORMANCE
+# OR MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE.
+# IN NO EVENT SHALL ALLWINNER BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+# SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+# NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+# LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION)
+# HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
+# STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+# ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED
+# OF THE POSSIBILITY OF SUCH DAMAGE.
+#
+# Author: Yuanjing Zhang <zhangyuanjing@allwinnertech.com>
+#
+
+"""
+quick_dts - Device Tree Source (DTS/DTSI) indentation formatter.
+
+Normalizes indentation to TABs (one tab per node nesting level). Only the
+leading whitespace of each line is rewritten; in-line spacing, alignment and
+line breaks are preserved, so the operation is safe, predictable and
+idempotent (a well-formatted file round-trips byte-for-byte, including its
+trailing newlines and CRLF endings).
+
+Indentation is brace-driven and comment/string aware: braces that appear inside
+block comments, line comments or string literals are masked out so they cannot
+throw off the nesting depth. Multi-line property-value continuation (data)
+lines are indented one extra tab beyond the property; a standalone closer line
+(e.g. "];" / ">;") de-indents back to the property/opener level.
+
+Usage:
+    quick_dts board.dts                 # print formatted result to stdout
+    quick_dts -i board.dts              # edit in place
+    quick_dts -i *.dts *.dtsi           # batch, in place
+    quick_dts -d <dir> -i               # find + format all .dts/.dtsi under dir
+    quick_dts -d <dir> --check          # check all .dts/.dtsi under dir
+    quick_dts --check board.dts         # CI: exit 1 if formatting differs
+    quick_dts --stdin < board.dts       # pipe / editor integration
+"""
+
+import os
+import re
+import sys
+import argparse
+import pathlib
+
+VERSION = "1.0.0"
+
+BANNER = \
+"""
+  _____     _     _   _____     _   _
+ |  |  |_ _|_|___| |_|  |  |_ _|_|_| |_
+ |    _| | | |  _| '_|    _| | | | | _|
+ |__|  |___|_|___|_,_|__||___|_|_|_|___|
+    |__|
+ Quick DTS Formatter - Device Tree Indentation Normalizer
+"""
+
+# C-preprocessor directives that start a line with '#'. Matched precisely so
+# that property names such as '#address-cells' / '#size-cells' are NOT mistaken
+# for preprocessor lines.
+_PP_DIRECTIVE_RE = re.compile(
+    r'^#\s*(include|include_next|define|undef|ifdef|ifndef|if|elif|else|endif|'
+    r'pragma|error|warning|line|ident|sccs)\b'
+)
+
+# A "pure closer" line: only value-closing tokens (>, ], )) plus an optional
+# terminating ';' (e.g. "];", ">;", ">"); it carries no data. Such a line ends
+# a multi-line value and de-indents back to the property/opener level rather
+# than riding at the +1 continuation level (matches the kernel/repo convention:
+# the closing bracket aligns with the opener, the data lines sit one tab deeper).
+_PURE_CLOSER_RE = re.compile(r'^[>\]\)]+\s*;?\s*$')
+
+# Extra indentation (in tabs) applied to multi-line property-value continuation
+# (data) lines. 1 = one extra tab beyond the property's structural level
+# (recommended, matches repo convention); 0 = flatten to the property level.
+# Standalone closers always de-indent to the opener level regardless of this.
+CONTINUATION_EXTRA_INDENT = 1
+
+# Recognized device-tree source extensions.
+_DTS_EXTS = {'.dts', '.dtsi'}
+
+
+class CommentStringMasker(object):
+    """Masks block-comment, line-comment and string-literal content to spaces.
+
+    The returned text has the same length as the input, but every character
+    inside a comment or string is replaced by a space, so structural characters
+    ('{', '}', ';') hidden there are invisible to the brace counter. Block
+    comment state is carried across lines.
+    """
+
+    def __init__(self):
+        self.in_block_comment = False
+
+    def mask(self, line):
+        out = []
+        i = 0
+        n = len(line)
+        while i < n:
+            if self.in_block_comment:
+                if line[i:i + 2] == '*/':
+                    out.append('  ')
+                    i += 2
+                    self.in_block_comment = False
+                else:
+                    out.append(' ')
+                    i += 1
+                continue
+
+            two = line[i:i + 2]
+            if two == '/*':
+                out.append('  ')
+                i += 2
+                self.in_block_comment = True
+            elif two == '//':
+                out.append(' ' * (n - i))
+                i = n
+            elif line[i] == '"':
+                out.append(' ')
+                i += 1
+                while i < n:
+                    if line[i] == '\\' and i + 1 < n:
+                        out.append('  ')
+                        i += 2
+                    elif line[i] == '"':
+                        out.append(' ')
+                        i += 1
+                        break
+                    else:
+                        out.append(' ')
+                        i += 1
+            else:
+                out.append(line[i])
+                i += 1
+        return ''.join(out)
+
+
+def _leading_closes_count(code):
+    """Number of '}' at the very start of (masked) code, before any '{'."""
+    count = 0
+    for ch in code:
+        if ch == '}':
+            count += 1
+        elif ch.isspace():
+            continue
+        else:
+            break
+    return count
+
+
+def _split_content_eol(raw_line):
+    """Split a line (with its terminator kept) into (content, eol)."""
+    if raw_line.endswith('\r\n'):
+        return raw_line[:-2], '\r\n'
+    if raw_line.endswith('\n'):
+        return raw_line[:-1], '\n'
+    if raw_line.endswith('\r'):
+        return raw_line[:-1], '\r'
+    return raw_line, ''
+
+
+def _normalize_property_eq(body, masked_body):
+    """Put single spaces around a property assignment '='.
+
+    The split point is the first '=' in the masked text (so '=' inside a string
+    or comment is never mistaken for the assignment). Boolean properties and
+    other lines without an assignment '=' are returned unchanged. When the
+    value is empty (value on a following line), no trailing space is added.
+    """
+    eq = masked_body.find('=')
+    if eq == -1:
+        return body
+    name = body[:eq].rstrip()
+    value = body[eq + 1:].lstrip()
+    return name + ' = ' + value if value else name + ' ='
+
+
+def _set_blank_before(out, want, eol):
+    """Normalize trailing blank lines in `out` to exactly `want` (0 or 1).
+
+    `want=None` leaves existing blanks untouched (only consecutive-blank
+    collapsing, applied at ingestion, affects them).
+    """
+    if want is None:
+        return
+    while out and out[-1].strip() == '':
+        out.pop()
+    if want:
+        out.append(eol)
+
+
+def format_dts(text):
+    """Re-indent DTS source text to tabs. Returns the formatted text.
+
+    Line terminators (incl. trailing blank lines and CRLF) are preserved so the
+    transform is idempotent on already-formatted input.
+    """
+    masker = CommentStringMasker()
+    indent_level = 0          # number of currently-open nodes
+    prev_incomplete = False   # previous line opened a multi-line property value
+    prev_nb_kind = None       # kind of last non-blank line: 'open'|'close'|'prop'|'comment'
+    out = []
+
+    for raw_line in text.splitlines(keepends=True):
+        content, eol = _split_content_eol(raw_line)
+        masked = masker.mask(content)
+        code = masked.strip()
+        stripped = content.strip()
+        is_node_open_line = '{' in code
+        is_node_close_line = ('}' in code) and not is_node_open_line
+
+        # Blank line: collapse consecutive blanks to one. Blanks are transparent
+        # to indent / continuation state.
+        if stripped == '':
+            if not out or out[-1].strip() != '':
+                out.append(eol)
+            continue
+
+        # Preprocessor directive: column 0, ignore braces, no indent.
+        if _PP_DIRECTIVE_RE.match(stripped):
+            _set_blank_before(out, 0 if prev_nb_kind == 'open' else None, eol)
+            out.append(stripped + eol)
+            prev_incomplete = False
+            prev_nb_kind = 'prop'
+            continue
+
+        # Comment-only line: transparent to statement structure. Inside an
+        # opened multi-line value it rides at the continuation level and does
+        # not end the value. A block-comment '*' continuation/closer line gets
+        # one space before the '*' (kernel star alignment):
+        #     <tab>/*
+        #     <tab> * text
+        #     <tab> */
+        if code == '':
+            body = content.lstrip()
+            clevel = indent_level + (CONTINUATION_EXTRA_INDENT if prev_incomplete else 0)
+            _set_blank_before(out, 0 if prev_nb_kind == 'open' else None, eol)
+            if body.startswith('*'):
+                out.append('\t' * clevel + ' ' + body + eol)
+            else:
+                out.append('\t' * clevel + body + eol)
+            prev_nb_kind = 'comment'
+            continue
+
+        # Code line (property / node).
+        leading_closes = _leading_closes_count(code)
+        base = max(indent_level - leading_closes, 0)
+
+        # Continuation (data) lines get one extra tab; but a line that carries
+        # structural braces, or is a pure value-closer (e.g. "];" / ">;"), does
+        # not — the closer de-indents back to the opener level.
+        has_brace = ('{' in code) or ('}' in code)
+        is_pure_closer = _PURE_CLOSER_RE.match(code) is not None
+        if prev_incomplete and not has_brace and not is_pure_closer:
+            extra = CONTINUATION_EXTRA_INDENT
+        else:
+            extra = 0
+        this_indent = max(base + extra, 0)
+
+        # Blank-line policy for this line:
+        #   - first child after '{' (prev 'open')  -> no blank
+        #   - a node close '}'                      -> no blank before it
+        #   - a node open after a sibling close, or
+        #     a top-level node after a property      -> one blank
+        #   - otherwise (property / continuation)    -> leave as-is
+        if prev_nb_kind == 'open' or is_node_close_line:
+            want = 0
+        elif is_node_open_line and (prev_nb_kind == 'close'
+                                    or (prev_nb_kind == 'prop' and this_indent <= 1)):
+            want = 1
+        else:
+            want = None
+        _set_blank_before(out, want, eol)
+
+        body = content.lstrip()
+        masked_body = masked[len(content) - len(body):]
+        body = _normalize_property_eq(body, masked_body)
+        out.append('\t' * this_indent + body + eol)
+
+        # Advance brace depth from the masked line.
+        indent_level += masked.count('{') - masked.count('}')
+        if indent_level < 0:
+            indent_level = 0
+
+        # Track whether this statement opened / continues a multi-line value: it
+        # is incomplete unless it ends with a value/node terminator. A pure
+        # closer ends the value, so it is treated as complete.
+        if is_pure_closer or code.endswith(';') or code.endswith('{') \
+                or code.endswith('}'):
+            prev_incomplete = False
+        elif code.endswith(','):
+            prev_incomplete = True
+        else:
+            prev_incomplete = True
+
+        if is_node_open_line:
+            prev_nb_kind = 'open'
+        elif is_node_close_line:
+            prev_nb_kind = 'close'
+        else:
+            prev_nb_kind = 'prop'
+
+    return ''.join(out)
+
+
+def _read_text(path):
+    with open(path, 'r', encoding='utf-8', errors='surrogateescape') as f:
+        return f.read()
+
+
+def _write_text(path, text):
+    with open(path, 'w', encoding='utf-8', errors='surrogateescape',
+              newline='') as f:
+        f.write(text)
+
+
+def format_file_in_place(path):
+    """Format one file in place. Returns True if the file was changed."""
+    original = _read_text(path)
+    formatted = format_dts(original)
+    if formatted == original:
+        return False
+    tmp = path + '.quick_dts.tmp'
+    try:
+        _write_text(tmp, formatted)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    return True
+
+
+def file_needs_formatting(path):
+    original = _read_text(path)
+    return format_dts(original) != original
+
+
+def find_dts_files(directory):
+    """Recursively find all .dts/.dtsi files under `directory`.
+
+    Returns a sorted list of absolute path strings. Exits with an error message
+    if the path is not a directory or contains no matching files.
+    """
+    dir_path = pathlib.Path(directory).resolve()
+    if not dir_path.is_dir():
+        sys.stderr.write('quick_dts: error: not a directory: %s\n' % directory)
+        sys.exit(1)
+
+    found = sorted(
+        str(p) for p in dir_path.rglob('*')
+        if p.suffix in _DTS_EXTS and p.is_file()
+    )
+    if not found:
+        sys.stderr.write('quick_dts: no .dts/.dtsi files found under %s\n'
+                         % directory)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# Self-test
+# ---------------------------------------------------------------------------
+# In the expected/output strings below, the '»' character stands in for one TAB
+# so the cases stay readable and unambiguous in source. Inputs use real spaces
+# (typical "unformatted" source) unless a feature specifically needs tabs.
+
+def _tabify(s):
+    return s.replace('»', '\t')
+
+
+_SELFTEST_CASES = [
+    ("space-to-tab indentation and '=' spacing",
+     "/ {\n    compatible=\"x\";\n    status=\"okay\";\n};",
+     "/ {\n»compatible = \"x\";\n»status = \"okay\";\n};"),
+
+    ("brace-driven nesting",
+     "/ {\n    aliases {\n        serial0 = &uart0;\n    };\n};",
+     "/ {\n»aliases {\n»»serial0 = &uart0;\n»};\n};"),
+
+    ("braces/semicolons inside string and comment are masked; "
+     "'#address-cells' is a property, not a directive",
+     "/ {\n    model = \"has { } ; inside\";\n"
+     "    /* c { with } braces ; */\n    #address-cells = <1>;\n};",
+     "/ {\n»model = \"has { } ; inside\";\n"
+     "»/* c { with } braces ; */\n»#address-cells = <1>;\n};"),
+
+    ("multi-line value: data +1 tab, pure closer '];'/'>;' de-indents",
+     "/ {\n    panel {\n        brightness-levels = <\n        0 1 2 3\n"
+     "        4 5 6 7>;\n        data = [\n        11 22\n        33 44\n"
+     "        ];\n    };\n};",
+     "/ {\n»panel {\n»»brightness-levels = <\n»»»0 1 2 3\n"
+     "»»»4 5 6 7>;\n»»data = [\n»»»11 22\n»»»33 44\n»»];\n»};\n};"),
+
+    ("comment inside a value rides at the continuation level",
+     "/ {\n    mmio {\n        memory-mappings =\n        /* DRAM */\n"
+     "        < 0x40000000 0x40000000 >;\n    };\n};",
+     "/ {\n»mmio {\n»»memory-mappings =\n»»»/* DRAM */\n"
+     "»»»< 0x40000000 0x40000000 >;\n»};\n};"),
+
+    ("block comment '*' alignment (kernel style)",
+     "/ {\n    node {\n        /*\n        * one\n        * two\n        */\n"
+     "        prop = <1>;\n    };\n};",
+     "/ {\n»node {\n»»/*\n»» * one\n»» * two\n»» */\n»»prop = <1>;\n»};\n};"),
+
+    ("blank lines: top-level + sibling separated, nested prop->node compact, "
+     "no blank before '};'",
+     "/ {\n    compatible = \"x\";\n    aliases {\n        a = &b;\n    };\n"
+     "    uart0 {\n        port@0 {\n            reg = <0>;\n"
+     "            endpoint {\n                r = <&y>;\n            };\n\n"
+     "        };\n    };\n\n};",
+     "/ {\n»compatible = \"x\";\n\n»aliases {\n»»a = &b;\n»};\n"
+     "\n»uart0 {\n»»port@0 {\n»»»reg = <0>;\n"
+     "»»»endpoint {\n»»»»r = <&y>;\n»»»};\n»»};\n»};\n};"),
+
+    ("consecutive blanks collapse; sibling nodes separated",
+     "/ {\n    a {\n    };\n\n\n    b {\n    };\n};",
+     "/ {\n»a {\n»};\n\n»b {\n»};\n};"),
+
+    ("directives at column 0; blank before root / and top-level &ref",
+     "/dts-v1/;\n#include \"foo.dtsi\"\n/ {\n    model = \"x\";\n};\n"
+     "&pio {\n    foo = <1>;\n};",
+     "/dts-v1/;\n#include \"foo.dtsi\"\n\n/ {\n»model = \"x\";\n};\n"
+     "\n&pio {\n»foo = <1>;\n};"),
+]
+
+
+def run_selftest():
+    """Run the built-in formatting cases. Returns the number of failures."""
+    failures = 0
+    total = 0
+    for name, raw_in, raw_exp in _SELFTEST_CASES:
+        total += 1
+        src = _tabify(raw_in)
+        expected = _tabify(raw_exp)
+        got = format_dts(src)
+        if got == expected:
+            print("PASS  %s" % name)
+        else:
+            failures += 1
+            print("FAIL  %s" % name)
+            print("  --- expected ---")
+            for line in expected.split('\n'):
+                print("  | " + line.replace('\t', '<TAB>'))
+            print("  --- got ---")
+            for line in got.split('\n'):
+                print("  | " + line.replace('\t', '<TAB>'))
+
+        # Idempotency: re-formatting must be a no-op.
+        if format_dts(got) != got:
+            failures += 1
+            print("FAIL  %s (not idempotent)" % name)
+
+    print("\n%d/%d cases passed%s"
+          % (total - min(failures, total), total,
+             ", 0 failures" if failures == 0 else ""))
+    return failures
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog='quick_dts',
+        description='Normalize Device Tree (DTS/DTSI) indentation to TABs.',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            'examples:\n'
+            '  quick_dts board.dts            # print formatted result to stdout\n'
+            '  quick_dts -i board.dts         # edit in place\n'
+            '  quick_dts -i *.dts *.dtsi      # batch, in place\n'
+            '  quick_dts -d <dir> -i          # find + format all .dts/.dtsi under dir\n'
+            '  quick_dts -d <dir> --check     # check all .dts/.dtsi under dir\n'
+            '  quick_dts --check board.dts    # CI check (exit 1 if differs)\n'
+            '  quick_dts --stdin < board.dts  # pipe / editor integration\n'
+        ),
+    )
+    parser.add_argument('files', nargs='*', help='DTS/DTSI files to format')
+    parser.add_argument('-i', '--in-place', action='store_true',
+                        help='edit files in place')
+    parser.add_argument('-c', '--check', action='store_true',
+                        help='check only; list files needing formatting, '
+                             'exit 1 if any differ')
+    parser.add_argument('-d', '--directory', metavar='DIR',
+                        help='find all .dts/.dtsi files recursively under DIR')
+    parser.add_argument('--stdin', action='store_true',
+                        help='read from stdin, write formatted output to stdout')
+    parser.add_argument('--test', action='store_true',
+                        help='run the built-in self-test and exit '
+                             '(exit 0 if all pass, 1 otherwise)')
+    parser.add_argument('-v', '--version', action='version',
+                        version='quick_dts ' + VERSION)
+    args = parser.parse_args(argv)
+
+    # Built-in self-test.
+    if args.test:
+        return 0 if run_selftest() == 0 else 1
+
+    # Collect files from -d before stdin detection: when stdin is not a TTY
+    # (e.g. CI pipeline), sys.stdin.isatty() is False and would otherwise
+    # short-circuit into pipe mode.
+    if args.directory:
+        args.files = find_dts_files(args.directory) + args.files
+
+    # stdin -> stdout
+    if args.stdin or (not args.files and not sys.stdin.isatty()):
+        formatted = format_dts(sys.stdin.read())
+        sys.stdout.write(formatted)
+        if not formatted.endswith('\n'):
+            sys.stdout.write('\n')
+        return 0
+
+    if not args.files:
+        parser.error('no input files (pass --stdin to read from stdin)')
+
+    # Validate existence (shell may pass globs already expanded).
+    paths = []
+    for f in args.files:
+        if not os.path.isfile(f):
+            sys.stderr.write('quick_dts: error: not a file: %s\n' % f)
+            return 1
+        paths.append(f)
+
+    if args.check:
+        need = [p for p in paths if file_needs_formatting(p)]
+        for p in need:
+            sys.stdout.write(p + '\n')
+        if need:
+            sys.stderr.write('quick_dts: %d file(s) need formatting\n'
+                             % len(need))
+            return 1
+        sys.stderr.write('quick_dts: all %d file(s) already formatted\n'
+                         % len(paths))
+        return 0
+
+    if args.in_place:
+        changed = sum(1 for p in paths if format_file_in_place(p))
+        sys.stderr.write('quick_dts: formatted %d of %d file(s)\n'
+                         % (changed, len(paths)))
+        return 0
+
+    # Default: print to stdout. Single file only, to avoid ambiguity.
+    if len(paths) > 1:
+        parser.error('multiple files given but neither -i/--in-place nor '
+                     '--check set (use -i to edit in place)')
+    sys.stdout.write(format_dts(_read_text(paths[0])))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

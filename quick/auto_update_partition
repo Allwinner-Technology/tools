@@ -1,0 +1,601 @@
+#!/usr/bin/env python3
+
+import os, sys
+import argparse
+import re
+import subprocess
+import math
+from abc import ABC, abstractmethod
+
+sys.path.append(os.path.dirname(__file__) + '/pylib/json5-0.9.25')
+import json5
+
+# Import utilities from quickconfig to avoid duplication
+sys.path.insert(0, os.path.dirname(__file__) + '/quickconfig')
+from utils import do_cmd, backup_file, restore_file, load_buildconfig
+
+parser = argparse.ArgumentParser()
+parser.add_argument("buildconfig", default="../.buildconfig",
+                    help="the buildconfig file")
+parser.add_argument("-n", "--non-interactive", action="store_true",
+                    help="Run in non-interactive mode with default settings")
+parser.add_argument("--select-all", action="store_true", default=True,
+                    help="Select all partitions (default in non-interactive mode)")
+args = parser.parse_args()
+
+if not os.path.exists(args.buildconfig):
+    print("%s not exists" % args.buildconfig)
+    sys.exit(1)
+
+configs = {}
+global_config_dict = {}
+
+board_config_name = None
+board_config_dir = None
+sys_partition_path = None
+search_list = None
+diff_summary = None
+top_dir = None
+syconfig_path = None
+pack_out_dir = None
+
+
+# Functions imported from quickconfig/utils.py: do_cmd, backup_file, restore_file
+
+
+def get_interactive_choice(prompt_msg, default="1"):
+    """
+    Get user choice interactively or use default in non-interactive mode.
+
+    Args:
+        prompt_msg: Message to display when prompting for input
+        default: Default choice value
+
+    Returns:
+        User input string or default value
+    """
+    if args.non_interactive:
+        print("Non-interactive mode: using default")
+        return default
+    return input(prompt_msg) or default
+
+
+def record_diff(target):
+    file_name = target + '.backup'
+    do_cmd('echo "diff {}" >> {}'.format(target, diff_summary))
+    do_cmd('diff {} {} >> {}'.format(file_name, target, diff_summary))
+    do_cmd('rm {}'.format(file_name))
+
+
+
+def get_lichee_flash_from_sys_config(syconfig_path):
+    storage_type = "default"
+    if os.path.exists(syconfig_path):
+        with open(syconfig_path, 'r') as f:
+            for line in f:
+                if line.startswith('storage_type'):
+                    storage_type = line.split('=')[1].strip()
+                    break
+
+    # storage_type mapping:
+    # "1" -> sdcard (not supported here)
+    # "2" -> emmc
+    # "3" -> nor
+    # "5" -> nand
+    if storage_type == "3":
+        return "nor"
+    elif storage_type == "5":
+        return "nand"
+    elif storage_type == "2":
+        return "emmc"
+    else:
+        return "default"
+
+
+def init_cfgval():
+    global board_config_name
+    global board_config_dir
+    global sys_partition_path
+    global search_list
+    global top_dir
+    global syconfig_path
+    global pack_out_dir
+
+    board_config_dir = configs['LICHEE_BOARD_CONFIG_DIR']
+    linux_dev = configs['LICHEE_LINUX_DEV']
+    kerenl_ver = configs['LICHEE_KERN_VER']
+    pack_out_dir = configs['LICHEE_PACK_OUT_DIR']
+
+    search_list = [
+        '{}/{}'.format(board_config_dir, linux_dev),
+        '{}/{}'.format(board_config_dir, kerenl_ver),
+        '{}'.format(board_config_dir),
+        '{}/../default'.format(board_config_dir),
+    ]
+
+    if board_config_dir is None:
+        print("LICHEE_BOARD_CONFIG_DIR not set in %s" % args.buildconfig)
+        sys.exit(1)
+
+    board_config_name = os.path.basename(board_config_dir)
+
+    syconfig_path = board_config_dir + '/sys_config.fex'
+    if not os.path.exists(syconfig_path):
+        print("%s is not exists" % syconfig_path)
+        sys.exit(1)
+
+    top_dir = configs['LICHEE_TOP_DIR']
+    if not os.path.exists(top_dir):
+        print("%s is not exists" % top_dir)
+        sys.exit(1)
+
+    lichee_ic = configs['LICHEE_IC']
+    if lichee_ic is None:
+        print("%s is not exists" % lichee_ic)
+        sys.exit(1)
+
+    lichee_flash = configs['LICHEE_FLASH']
+    if lichee_flash is None:
+        print("%s is not exists" % lichee_flash)
+        sys.exit(1)
+
+    if lichee_flash == 'nor':
+        for search in search_list:
+            sys_partition_path = '{}/sys_partition_nor.fex'.format(search)
+            if os.path.exists(sys_partition_path):
+                break
+        if not os.path.exists(sys_partition_path):
+            print("%s is not exists" % sys_partition_path)
+            sys.exit(1)
+    else:
+        for search in search_list:
+            sys_partition_path = '{}/sys_partition.fex'.format(search)
+            if os.path.exists(sys_partition_path):
+                break
+        if not os.path.exists(sys_partition_path):
+            print("%s is not exists" % sys_partition_path)
+            sys.exit(1)
+
+
+# ----------------------------------------------------------------------------
+# sys_partition.fex size notation helpers
+# ----------------------------------------------------------------------------
+# A `size` value in sys_partition.fex is either:
+#   * a bare integer  -> unit is SECTORS (512 bytes), decimal or 0x hex
+#   * N K / N M / N G -> byte based: K=KiB, M=MiB, G=GiB
+# Suffix multipliers expressed in sectors (512 B), ordered large -> small:
+_SIZE_UNIT_SECTORS = (('G', 2097152), ('M', 2048), ('K', 2))
+
+
+def parse_size_to_sectors(value):
+    """Parse a sys_partition.fex `size` value into a sector (512 B) count.
+
+    Bare integers are treated as sectors; a K/M/G suffix is byte based
+    (KiB/MiB/GiB). Returns None when the value cannot be parsed.
+    """
+    if value is None:
+        return None
+    token = value.strip().strip('"').strip()
+    token = token.split(';', 1)[0].strip()      # drop inline comments
+    token = token.split()[0] if token.split() else ''
+    if not token:
+        return None
+    suffix = token[-1].upper()
+    mult = dict(_SIZE_UNIT_SECTORS)
+    if suffix in mult:
+        try:
+            return int(float(token[:-1]) * mult[suffix])
+        except ValueError:
+            return None
+    try:
+        return int(token, 0)
+    except ValueError:
+        try:
+            return int(token)
+        except ValueError:
+            return None
+
+
+def detect_size_unit(value):
+    """Return the K/M/G suffix of a size value, or None for a bare number."""
+    if not value:
+        return None
+    token = value.strip().strip('"').strip().split(';', 1)[0].strip()
+    if token and token[-1].upper() in dict(_SIZE_UNIT_SECTORS):
+        return token[-1].upper()
+    return None
+
+
+def format_size_from_sectors(sectors, preferred_unit=None):
+    """Format a sector count back into sys_partition.fex size notation.
+
+    With no preferred unit (the original value was a bare sector count) the
+    result stays a bare sector integer, so plain-integer sys_partition.fex
+    files keep their style. With a K/M/G preferred unit it keeps that unit
+    when it divides evenly, otherwise steps down G -> M -> K so the result
+    stays an exact integer.
+    """
+    if not preferred_unit:
+        return str(sectors)
+    units = list(_SIZE_UNIT_SECTORS)
+    names = [u for u, _ in units]
+    start = names.index(preferred_unit) if preferred_unit in names else 0
+    for unit, mult in units[start:]:
+        if sectors % mult == 0:
+            return f"{sectors // mult}{unit}"
+    return str(sectors)
+
+
+def parse_partition_table_from_file(file_path: str) -> list:
+    partitions = []
+    partition = {}
+
+    with open(file_path, 'r') as file:
+        for line in file:
+            line = line.strip()
+
+            if not line or line.startswith(';'):
+                continue
+
+            if line.startswith('[partition]'):
+                if partition:
+                    partitions.append(partition)
+                partition = {}
+
+            elif '=' in line:
+                if ';' in line:
+                    semicolon_pos = line.find(';')
+                    if semicolon_pos < line.find('='):
+                        continue
+                key, value = line.split('=', 1)
+                key = key.strip()
+                value = value.strip()
+
+                if key == 'name':
+                    partition['name'] = value
+                elif key == 'size':
+                    partition['size'] = parse_size_to_sectors(value)
+                elif key == 'downloadfile':
+                    partition['downloadfile'] = value.strip('"')
+                elif key == 'ro':
+                    partition['ro'] = int(value)
+                elif key == 'user_type':
+                    partition['user_type'] = value.strip()
+
+    if partition:
+        partitions.append(partition)
+
+    return partitions
+
+
+def update_partition_size(file_path, name, new_size):
+    with open(file_path, 'r', encoding='utf-8') as file:
+        lines = file.readlines()
+
+    updated = False
+    in_partition = False
+
+    for i in range(len(lines)):
+        line = lines[i].strip()
+
+        if line.startswith('[partition]'):
+            in_partition = True
+            current_partition_name = None
+
+        elif in_partition:
+            if line.startswith('name'):
+                match = re.match(r'name\s*=\s*(.*)', line)
+                if match:
+                    current_partition_name = match.group(1).strip()
+
+            if current_partition_name == name and line.startswith('size'):
+                # new_size is a sector count; preserve the existing K/M/G
+                # notation (e.g. 32M) when possible instead of forcing a
+                # bare sector integer.
+                value_match = re.match(r'size\s*=\s*(.*)', line)
+                preferred_unit = detect_size_unit(value_match.group(1)) if value_match else None
+                new_value = format_size_from_sectors(new_size, preferred_unit)
+                indent = ' ' * 8
+                lines[i] = f'    size{indent} = {new_value}\n'
+                updated = True
+                break
+
+            if line.startswith('['):
+                in_partition = False
+
+    if updated:
+        with open(file_path, 'w', encoding='utf-8') as file:
+            file.writelines(lines)
+    else:
+        print(f"Partition '{name}' not found.")
+
+
+def extract_names(data):
+    names = [item['name'] for item in data if 'name' in item and 'size' in item and 'downloadfile' in item]
+    return names
+
+
+def get_download_file_from_partition_table(partition_name, partition_table):
+    for partition in partition_table:
+        if partition.get('name') == partition_name and 'downloadfile' in partition:
+            return partition['downloadfile']
+    return None
+
+
+# ============================================================================
+# Factory Pattern: Alignment Strategy
+# ============================================================================
+
+class AlignmentStrategy(ABC):
+    """Abstract base class for partition alignment strategies."""
+
+    @abstractmethod
+    def configure(self):
+        """Interactive configuration for alignment parameters."""
+        pass
+
+    @abstractmethod
+    def get_alignment_unit(self) -> int:
+        """Return the alignment unit in sectors."""
+        pass
+
+    @abstractmethod
+    def align(self, file_size_sectors: int) -> int:
+        """Calculate aligned size in sectors."""
+        pass
+
+    @abstractmethod
+    def get_description(self) -> str:
+        """Return description of the alignment strategy."""
+        pass
+
+
+class NandUbiAlignmentStrategy(AlignmentStrategy):
+    """NAND UBI alignment strategy: SectCntPerPage * PageCntPerBlk - 8."""
+
+    def __init__(self):
+        self.sect_cnt_per_page = 4
+        self.page_cnt_per_blk = 64
+        self.ubi_align = 248
+
+    def configure(self):
+        print("NAND UBI alignment config (SectCntPerPage * PageCntPerBlk - 8):")
+        print("\t1. 256 sectors/block (SectCntPerPage=4, PageCntPerBlk=64) -> 248 - default")
+        print("\t2. 512 sectors/block (SectCntPerPage=8, PageCntPerBlk=64) -> 504")
+        print("\t3. Custom input for SectCntPerPage and PageCntPerBlk")
+
+        choice = get_interactive_choice("Enter the number of your choice [1]: ", "1")
+        if choice == "1":
+            self.sect_cnt_per_page = 4
+            self.page_cnt_per_blk = 64
+        elif choice == "2":
+            self.sect_cnt_per_page = 8
+            self.page_cnt_per_blk = 64
+        elif choice == "3":
+            sect = input("Enter SectCntPerPage [4]: ")
+            page = input("Enter PageCntPerBlk [64]: ")
+            self.sect_cnt_per_page = int(sect) if sect.strip() else 4
+            self.page_cnt_per_blk = int(page) if page.strip() else 64
+        else:
+            self.sect_cnt_per_page = 4
+            self.page_cnt_per_blk = 64
+
+        block_sectors = self.sect_cnt_per_page * self.page_cnt_per_blk
+        self.ubi_align = block_sectors - 8
+
+        print("SectCntPerPage={}, PageCntPerBlk={}, Block={}, UBI align={}\n".format(
+            self.sect_cnt_per_page,
+            self.page_cnt_per_blk,
+            block_sectors,
+            self.ubi_align))
+
+        global_config_dict["sect_cnt_per_page"] = self.sect_cnt_per_page
+        global_config_dict["page_cnt_per_blk"] = self.page_cnt_per_blk
+        global_config_dict["ubi_align"] = self.ubi_align
+
+    def get_alignment_unit(self) -> int:
+        return self.ubi_align
+
+    def align(self, file_size_sectors: int) -> int:
+        """Align to UBI unit, then add 1 UBI unit."""
+        aligned = (file_size_sectors + self.ubi_align - 1) // self.ubi_align * self.ubi_align
+        return aligned + self.ubi_align
+
+    def get_description(self) -> str:
+        return f"NAND UBI alignment: {self.sect_cnt_per_page}*{self.page_cnt_per_blk}-8={self.ubi_align}"
+
+
+class NorAlignmentStrategy(AlignmentStrategy):
+    """NOR alignment strategy: 64K or 4K."""
+
+    ALIGN_64K = 128   # 64K = 128 sectors (512B per sector)
+    ALIGN_4K = 8      # 4K = 8 sectors
+
+    def __init__(self):
+        self.alignment_unit = self.ALIGN_64K
+        self.alignment_name = "64K"
+
+    def configure(self):
+        print("Choose the alignment for the partition size:")
+        print("\t1. 64K - default")
+        print("\t2. 4K")
+
+        choice = get_interactive_choice("Enter the number of your choice (1 or 2) [1. 64K]: ", "1")
+        if choice == "1":
+            self.alignment_unit = self.ALIGN_64K
+            self.alignment_name = "64K"
+        elif choice == "2":
+            self.alignment_unit = self.ALIGN_4K
+            self.alignment_name = "4K"
+        else:
+            self.alignment_unit = self.ALIGN_64K
+            self.alignment_name = "64K"
+
+        print("You choose {}\n".format(self.alignment_name))
+        global_config_dict["partition_align"] = self.alignment_name
+
+    def get_alignment_unit(self) -> int:
+        return self.alignment_unit
+
+    def align(self, file_size_sectors: int) -> int:
+        """Simple ceiling alignment."""
+        unit = self.alignment_unit
+        return (file_size_sectors + unit - 1) // unit * unit
+
+    def get_description(self) -> str:
+        return f"NOR alignment: {self.alignment_name}"
+
+
+class EmmcAlignmentStrategy(AlignmentStrategy):
+    """eMMC alignment strategy: fixed 64K alignment."""
+
+    ALIGN_64K = 128   # 64K = 128 sectors (512B per sector)
+
+    def __init__(self):
+        self.alignment_unit = self.ALIGN_64K
+
+    def configure(self):
+        print("eMMC alignment: fixed 64K ({} sectors)\n".format(self.alignment_unit))
+        global_config_dict["partition_align"] = "64K"
+        global_config_dict["alignment_unit"] = self.alignment_unit
+
+    def get_alignment_unit(self) -> int:
+        return self.alignment_unit
+
+    def align(self, file_size_sectors: int) -> int:
+        """Simple ceiling alignment."""
+        unit = self.alignment_unit
+        return (file_size_sectors + unit - 1) // unit * unit
+
+    def get_description(self) -> str:
+        return f"eMMC alignment: 64K ({self.alignment_unit} sectors)"
+
+
+class AlignmentStrategyFactory:
+    """Factory class to create alignment strategies based on storage type."""
+
+    _strategies = {
+        "nand": NandUbiAlignmentStrategy,
+        "nor": NorAlignmentStrategy,
+        "emmc": EmmcAlignmentStrategy,
+        "default": NorAlignmentStrategy,
+    }
+
+    @classmethod
+    def create(cls, storage_type: str) -> AlignmentStrategy:
+        """Create alignment strategy for the given storage type."""
+        strategy_class = cls._strategies.get(storage_type, NorAlignmentStrategy)
+        return strategy_class()
+
+    @classmethod
+    def get_supported_types(cls) -> list:
+        """Return list of supported storage types."""
+        return list(cls._strategies.keys())
+
+    @classmethod
+    def register(cls, storage_type: str, strategy_class: AlignmentStrategy):
+        """Register a new strategy for a storage type."""
+        cls._strategies[storage_type] = strategy_class
+
+
+# ============================================================================
+# Main logic using factory pattern
+# ============================================================================
+
+def try_best_partition_size(partition_table, strategy: AlignmentStrategy):
+    global global_config_dict
+    global pack_out_dir
+
+    backup_file(sys_partition_path)
+    custom_env = {}
+    custom_env.update(os.environ.copy())
+
+    partition_table_names = global_config_dict["selected_partition"]
+
+    print("Using strategy: {}".format(strategy.get_description()))
+
+    for partition in partition_table_names:
+        download_file_name = get_download_file_from_partition_table(partition, partition_table)
+        if download_file_name and pack_out_dir:
+            file_path = os.path.join(pack_out_dir, download_file_name)
+            if os.path.exists(file_path):
+                file_size_sectors = int(math.ceil(os.path.getsize(file_path) / 512.0))
+                aligned_size = strategy.align(file_size_sectors)
+                print("  {}: {} sectors -> {} sectors".format(partition, file_size_sectors, aligned_size))
+                update_partition_size(sys_partition_path, partition, aligned_size)
+            else:
+                print(f"File not found: {file_path}, skip this partition")
+        else:
+            print("Download file name or pack out directory not available")
+            sys.exit(1)
+
+    print("Check pack info...")
+    code = do_cmd(f'bash {top_dir}/build.sh pack', custom_env)
+    if code == 1:
+        print("## pack fail. restore file ##")
+        restore_file(sys_partition_path)
+        sys.exit(1)
+    record_diff(sys_partition_path)
+
+
+def select_partitions(partition_table):
+    """Interactive partition selection."""
+    partition_table_names = extract_names(partition_table)
+
+    print("Choose the partition for strip:")
+    print("\t1. ALL - default")
+    for i, name in enumerate(partition_table_names, start=2):
+        print(f"\t{i}. {name}")
+
+    choice = get_interactive_choice("Enter the number of your choice [1. ALL]: ", "1")
+    if choice == "1":
+        global_config_dict["selected_partition"] = partition_table_names
+    else:
+        try:
+            global_config_dict["selected_partition"] = [partition_table_names[int(choice) - 2]]
+        except (ValueError, IndexError):
+            global_config_dict["selected_partition"] = partition_table_names
+
+    print("You choose {}\n".format(global_config_dict["selected_partition"]))
+
+
+if __name__ == "__main__":
+    try:
+        diff_summary = '{}/.auto_update_partition.diff'.format(os.getcwd())
+        if os.path.exists(diff_summary):
+            do_cmd('rm {}'.format(diff_summary))
+
+        configs.update(load_buildconfig(args.buildconfig))
+        init_cfgval()
+
+        # Determine storage type
+        storage_type = get_lichee_flash_from_sys_config(syconfig_path)
+
+        # Create alignment strategy using factory
+        strategy = AlignmentStrategyFactory.create(storage_type)
+
+        # Configure strategy interactively
+        strategy.configure()
+
+        # Parse partition table
+        partition_table = parse_partition_table_from_file(sys_partition_path)
+
+        # Select partitions
+        select_partitions(partition_table)
+
+        # Apply alignment
+        try_best_partition_size(partition_table, strategy)
+
+        if os.path.exists(diff_summary):
+            print('================================== dump modify diff ==================================')
+            with open(diff_summary, 'r') as f:
+                for line in f:
+                    print(line[:-1])
+            print('==================================   dump   end   ==================================')
+            do_cmd('rm {}'.format(diff_summary))
+
+    except KeyboardInterrupt:
+        print("\n")
+        pass
+    except Exception as e:
+        print("auto_update_partition Internal error: {}: {}".format(type(e), str(e)))

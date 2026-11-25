@@ -1,0 +1,306 @@
+#!/usr/bin/env python3
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+
+BOARD_NAME_RE = re.compile(r"^[A-Za-z0-9_]+$")
+CONFIG_LINE_RE = re.compile(r"^\s*export\s+([^=\s]+)\s*=\s*(.*?)\s*$")
+RTOS_PROJECT_RE = re.compile(
+    r"^\s*(?:export\s+)?LICHEE_RTOS_PROJECT_NAME\s*:?=\s*(.*?)\s*$"
+)
+PROTECTED_BOARD_NAMES = {"default"}
+
+
+class DeleteBoardError(Exception):
+    pass
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Delete a board configuration created by create_new_board."
+    )
+    parser.add_argument("buildconfig", help="path to the SDK .buildconfig file")
+    parser.add_argument("board", nargs="?", help="board name to delete")
+    parser.add_argument(
+        "-y", "--yes", action="store_true", help="delete without confirmation"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="show what would be deleted"
+    )
+    return parser.parse_args()
+
+
+def load_buildconfig(path):
+    config_path = Path(path)
+    if not config_path.is_file():
+        raise DeleteBoardError("{} does not exist".format(config_path))
+
+    configs = {}
+    with config_path.open("r", encoding="utf-8") as config_file:
+        for line in config_file:
+            match = CONFIG_LINE_RE.match(line)
+            if match:
+                configs[match.group(1)] = match.group(2).strip("\"'")
+
+    missing = [key for key in ("LICHEE_TOP_DIR", "LICHEE_IC") if not configs.get(key)]
+    if missing:
+        raise DeleteBoardError(
+            "{} is missing {}".format(config_path, ", ".join(missing))
+        )
+    return configs
+
+
+def validate_board_name(board):
+    if board in PROTECTED_BOARD_NAMES:
+        raise DeleteBoardError("board '{}' is protected".format(board))
+    if not BOARD_NAME_RE.fullmatch(board):
+        raise DeleteBoardError(
+            "invalid board name '{}'; use only letters, digits, and underscores".format(
+                board
+            )
+        )
+
+
+def read_rtos_project_name(board_dir, linux_dev, kernel_ver):
+    search_dirs = []
+    for relative_dir in (linux_dev, kernel_ver, ""):
+        candidate = board_dir / relative_dir if relative_dir else board_dir
+        if candidate not in search_dirs:
+            search_dirs.append(candidate)
+
+    for search_dir in search_dirs:
+        for filename in ("BoardConfig.mk", "BoardConfig_nor.mk"):
+            path = search_dir / filename
+            if not path.is_file():
+                continue
+            with path.open("r", encoding="utf-8") as config_file:
+                for line in config_file:
+                    match = RTOS_PROJECT_RE.match(line)
+                    if match:
+                        return match.group(1).split("#", 1)[0].strip().strip("\"'")
+    return None
+
+
+def discover_rtos_devices(top_dir, ic, board, project_name):
+    project_root = top_dir / "rtos/lichee/rtos/projects"
+    board_root = top_dir / "rtos/board"
+    devices = set()
+
+    roots = (project_root, board_root)
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for device_dir in root.iterdir():
+            if not device_dir.is_dir() or not (
+                device_dir.name == ic or device_dir.name.startswith(ic + "_")
+            ):
+                continue
+            board_path = device_dir / board
+            if not board_path.exists() and not board_path.is_symlink():
+                continue
+            expected_project = "{}_{}".format(device_dir.name, board)
+            if project_name and expected_project != project_name:
+                continue
+            devices.add(device_dir.name)
+
+    if project_name and not devices and project_name.endswith("_" + board):
+        device = project_name[: -len(board) - 1]
+        if device == ic or device.startswith(ic + "_"):
+            devices.add(device)
+
+    return sorted(devices)
+
+
+def remove_kconfig_symbol(content, symbol):
+    lines = content.splitlines(keepends=True)
+    output = []
+    index = 0
+    removed = False
+    default_re = re.compile(r"default\s+{}(?:\s+if\s+.+)?".format(re.escape(symbol)))
+
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped == "config " + symbol:
+            removed = True
+            index += 1
+            while index < len(lines):
+                next_line = lines[index]
+                if next_line.startswith("config ") or next_line.startswith("menuconfig "):
+                    break
+                if next_line.strip() == "endchoice":
+                    break
+                index += 1
+            continue
+        if default_re.fullmatch(stripped):
+            removed = True
+            index += 1
+            continue
+        output.append(lines[index])
+        index += 1
+
+    return "".join(output), removed
+
+
+def remove_makefile_symbol(content, symbol, board):
+    line_re = re.compile(
+        r"\s*obj-\$\(CONFIG_{}\)\s*\+=\s*{}/\s*(?:#.*)?".format(
+            re.escape(symbol), re.escape(board)
+        )
+    )
+    lines = content.splitlines(keepends=True)
+    output = [line for line in lines if not line_re.fullmatch(line.rstrip("\r\n"))]
+    return "".join(output), len(output) != len(lines)
+
+
+def collect_file_edits(top_dir, devices, board):
+    edits = []
+    kconfig_path = top_dir / "rtos/lichee/rtos/projects/Kconfig"
+
+    if kconfig_path.is_file():
+        original = kconfig_path.read_text(encoding="utf-8")
+        updated = original
+        for device in devices:
+            symbol = "PROJECT_{}_{}".format(device.upper(), board.upper())
+            updated, _ = remove_kconfig_symbol(updated, symbol)
+        if updated != original:
+            edits.append((kconfig_path, original, updated))
+
+    for device in devices:
+        symbol = "PROJECT_{}_{}".format(device.upper(), board.upper())
+        makefile_path = top_dir / "rtos/lichee/rtos/projects" / device / "Makefile"
+        if makefile_path.is_file():
+            original = makefile_path.read_text(encoding="utf-8")
+            updated, changed = remove_makefile_symbol(original, symbol, board)
+            if changed:
+                edits.append((makefile_path, original, updated))
+
+    return edits
+
+
+def collect_delete_paths(top_dir, device_board_dir, ic, board, devices):
+    paths = [
+        device_board_dir,
+        top_dir / "openwrt/target" / ic / "{}-{}".format(ic, board),
+    ]
+    for device in devices:
+        paths.extend(
+            [
+                top_dir / "rtos/board" / device / board,
+                top_dir / "rtos/lichee/rtos/projects" / device / board,
+            ]
+        )
+    return [path for path in paths if path.exists() or path.is_symlink()]
+
+
+def atomic_write(path, content):
+    mode = path.stat().st_mode
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=str(path.parent), delete=False
+        ) as temporary_file:
+            temporary_file.write(content)
+            temporary_path = Path(temporary_file.name)
+        os.chmod(str(temporary_path), mode & 0o7777)
+        os.replace(str(temporary_path), str(path))
+    finally:
+        if temporary_path and temporary_path.exists():
+            temporary_path.unlink()
+
+
+def remove_path(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()
+    else:
+        shutil.rmtree(str(path))
+
+
+def print_plan(board, file_edits, delete_paths):
+    print("Board to delete: {}".format(board))
+    if file_edits:
+        print("Configuration references to update:")
+        for path, _, _ in file_edits:
+            print("  {}".format(path))
+    print("Directories to delete:")
+    for path in delete_paths:
+        print("  {}".format(path))
+
+
+def run(args):
+    configs = load_buildconfig(args.buildconfig)
+    top_dir = Path(configs["LICHEE_TOP_DIR"]).resolve()
+    if not top_dir.is_dir():
+        raise DeleteBoardError("LICHEE_TOP_DIR does not exist: {}".format(top_dir))
+
+    board = args.board
+    if board is None:
+        board = input("Please input board name to delete (eg. custom_board): ").strip()
+    validate_board_name(board)
+
+    ic = configs["LICHEE_IC"]
+    device_root = top_dir / "device/config/chips" / ic / "configs"
+    device_board_dir = device_root / board
+    if not device_board_dir.exists() and not device_board_dir.is_symlink():
+        raise DeleteBoardError("board configuration does not exist: {}".format(device_board_dir))
+
+    linux_dev = configs.get("LICHEE_LINUX_DEV", "")
+    kernel_ver = configs.get("LICHEE_KERN_VER", "")
+    project_name = read_rtos_project_name(device_board_dir, linux_dev, kernel_ver)
+    if not project_name and configs.get("LICHEE_BOARD") == board:
+        project_name = configs.get("LICHEE_RTOS_PROJECT_NAME")
+
+    devices = discover_rtos_devices(top_dir, ic, board, project_name)
+    file_edits = collect_file_edits(top_dir, devices, board)
+    delete_paths = collect_delete_paths(
+        top_dir, device_board_dir, ic, board, devices
+    )
+
+    print_plan(board, file_edits, delete_paths)
+    if configs.get("LICHEE_BOARD") == board:
+        print(
+            "Warning: this is the board selected in .buildconfig; run lunch again after deletion."
+        )
+
+    if args.dry_run:
+        print("Dry run only; no files were changed.")
+        return 0
+
+    if not args.yes:
+        confirmation = input(
+            "Type '{}' to confirm permanent deletion: ".format(board)
+        ).strip()
+        if confirmation != board:
+            print("Deletion cancelled.")
+            return 1
+
+    for path, _, updated in file_edits:
+        atomic_write(path, updated)
+    for path in delete_paths:
+        remove_path(path)
+
+    print("Board {} was deleted.".format(board))
+    if configs.get("LICHEE_BOARD") == board:
+        print("Reload the environment and run lunch to select another board.")
+    return 0
+
+
+def main():
+    args = parse_args()
+    try:
+        return run(args)
+    except (DeleteBoardError, OSError) as error:
+        print("Error: {}".format(error), file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("\nDeletion cancelled.")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
