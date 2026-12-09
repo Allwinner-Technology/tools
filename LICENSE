@@ -1,0 +1,85 @@
+/* SPDX-License-Identifier: LicenseRef-Allwinner-General-1.0
+ * 
+ * Copyright (c) 2019-2025 Allwinner Technology Co., Ltd. All rights reserved.
+ * 
+ * This Software is proprietary to Allwinner Technology Co., Ltd. ("Allwinner").
+ * 
+ * By downloading, copying, installing, or using this Software in any manner,
+ * you acknowledge and agree to be bound by the terms and conditions set forth below.
+ * If you do not agree to all of the terms, do not download, copy, install, or use this Software.
+ * If you and Allwinner have entered into a separate written agreement
+ * that governs this Software, the terms of that separate written agreement shall prevail.
+ * 
+ * 1. Definitions
+ * 1.1 "Software" means the computer Software program (including object code, source code if provided,
+ * related documentation and any updates or supplements thereto) licensed under this License.
+ * 1.2 "Modify" means to alter, adapt, translate or create derivative works of the Software.
+ * 1.3 "Distribute" means to make copies of the Software available to third parties.
+ * 
+ * 2. License Grants
+ * Subject to the terms and conditions of this License, Allwinner hereby grants you a
+ * non-exclusive, non-transferable, non-sublicensable, royalty-free, worldwide copyright
+ * license to copy, use, modify and distribute this Software.
+ * 
+ * 3. Proprietary Notices
+ * You shall retain, in all copies (including modified versions) of the Software, this License
+ * text, the above copyright notice, and any other proprietary notices of Allwinner. You may
+ * not remove, alter, or obfuscate any such notices.
+ *
+ * 4. Restrictions on Reverse Engineering
+ * You shall not decompile, disassemble, reverse engineer, tamper with, or otherwise attempt to derive source code from the binary code of the Software, except and only to the extent expressly permitted by applicable laws.
+ * 
+ * 5. Open Source and Copyleft Restrictions
+ * 5.1 You shall not combine, integrate, link (statically or dynamically) the Software or any
+ * derivative work thereof, with any code licensed under a copyleft open source license (including GPL,
+ * AGPL, LGPL, or any other license that requires derivative works of the combined work to be disclosed
+ * or made available in source code form).
+ * 5.2 You shall be solely responsible for ensuring that the Software is not subject to any open source
+ * license obligations as a result of your acts. Mere aggregation of the Software with other software
+ * on the same storage medium shall not be deemed a violation of this clause, provided that the Software
+ * remains independent and does not form a derivative work with such other software.
+ * 5.3 Dynamic linking to libraries licensed under the GNU Lesser General Public License (LGPL) shall be
+ * permitted, provided that you comply with all terms of the applicable LGPL license and do not cause
+ * the Software itself to be subject to LGPL obligations.
+ * 
+ * 6. Modification and Distribution
+ * If you modify the Software and distribute such modified version, you must:
+ * (a) Indicate in a prominent notice in the modified files that you have changed them and the date of any change;
+ * (b) Cause any modified files to carry prominent notices stating that you are the modifier (and not Allwinner).
+ * 
+ * 7. Reservation of Rights
+ * All rights not expressly granted herein are reserved by Allwinner.
+ * 
+ * 8. Disclaimer of Warranties
+ * TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW，THIS SOFTWARE IS PROVIDED "AS IS" AND ALLWINNER HEREBY
+ * DISCLAIMS ALL WARRANTIES, WHETHER EXPRESS IMPLIED, STATUTORY OR OTHERWISE, INCLUDING BUT NOT LIMITED TO THE
+ * IMPLIED WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, AND NON-INFRINGEMENT OF THIRD-PARTY RIGHTS.
+ * 
+ * 9. Limitation of Liability
+ * 9.1 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL ALLWINNER BE LIABLE FOR ANY INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY OR CONSEQUENTIAL DAMAGES, INCLUDING WITHOUT LIMITATION PROCUREMENT OF SUBSTITUTE
+ * GOODS OR SERVICES, LOSS OF USE, DATA OR PROFITS, OR BUSINESS INTERRUPTION, HOWEVER CAUSED AND UNDER ANY LEGAL
+ * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY OR TORT, ARISING OUT OF OR IN CONNECTION WITH THE
+ * USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+ * 
+ * 9.2 SUBJECT TO THE CLAUSE 9.1, ALLWINNER’S TOTAL AGGREGATE LIABILITY ARISING OUT OF OR IN CONNECTION WITH THIS
+ * SOFTWARE, SHALL NOT EXCEED THE AMOUNT OF FEES (IF ANY) PAID BY YOU TO ALLWINNER FOR THE SOFTWARE IN THE
+ * TWELVE (12) MONTHS PRIOR TO THE EVENT GIVING RISE TO THE CLAIM.
+ * 
+ * 9.3 NOTHING IN THIS LICENSE SHALL OPERATE TO EXCLUDE LIABILITY FOR: (i) DEATH OR PERSONAL INJURY RESULTING
+ * FROM EITHER PARTY'S NEGLIGENCE; OR (ii) FRAUD.
+ * 
+ * 10. Termination
+ * 10.1 This License is effective until terminated. The License hereunder may be terminated by Allwinner in
+ * the event of material breach by you that (i) is not cured within thirty (30) days after notice thereof if
+ * such material breach is curable, or (ii) immediately upon notice thereof if such material breach is not curable.
+ * 10.2 Upon termination, you must cease all use of the Software and destroy all copies of the Software in your possession or control. Termination shall not affect the licenses granted to users for copies of the Software that you distributed in compliance with this License prior to such termination.
+ * 10.3 Allwinner’s rights and remedies for your breach of this License shall survive any termination thereof.
+ * 
+ * 11. Governing Law and Dispute Resolution
+ * 11.1 This License shall be governed by and construed in accordance with the laws of the People's Republic of China, excluding its conflict of laws rules.
+ * 11.2 Any dispute arising out of or in connection with this License shall be under the exclusive jurisdiction of the people’s court with jurisdiction over the place where Allwinner is located.
+ * 
+ * 12. Severability
+ * If any provision of this License is held by a court of competent jurisdiction to be invalid or unenforceable, the remaining provisions of this License shall remain in full force and effect.
+ */
